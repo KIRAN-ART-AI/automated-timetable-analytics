@@ -2,7 +2,7 @@
 
 An interactive web application and data visualization dashboard powered by a live constraint-based backtracking timetable scheduler. It generates weekly academic timetables, detects faculty/room/section clashes in real time, explicitly reports unplaceable classes, and visualizes scheduling performance with interactive charts.
 
-**Live Application:** https://ais-pre-5wwlrymqzkz744pxggvpgz-463469256845.asia-northeast1.run.app
+**Live Application:** https://timetableanalytics9255.ai.studio
 
 > Note: If you publish to a custom or updated public URL, replace the link above with your latest published URL.
 
