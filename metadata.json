@@ -1,0 +1,6 @@
+{
+  "name": "Timetable Analytics",
+  "description": "Interactive data visualization dashboard and constraint-based backtracking scheduler for academic timetable generation, clash detection, and utilization analytics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
