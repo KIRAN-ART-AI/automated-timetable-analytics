@@ -27,6 +27,7 @@ export function downloadTimetableCsv(
     'Type',
     'Faculty',
     'Room',
+    'Status',
   ];
 
   const sorted = [...result.assignments].sort((a, b) => {
@@ -40,6 +41,11 @@ export function downloadTimetableCsv(
   const rows = sorted.map((slot) => {
     const sub = subjectMap.get(slot.subjectId);
     const time = dataset.config.periodLabels[slot.period] ?? `P${slot.period + 1}`;
+    const status = slot.isUncovered
+      ? `Uncovered (${slot.substituteNote ?? 'Faculty Absent'})`
+      : slot.isSubstituted
+      ? `Auto-Substituted (${slot.substituteNote ?? ''})`
+      : 'Regular';
     return [
       slot.day,
       `P${slot.period + 1}`,
@@ -50,6 +56,7 @@ export function downloadTimetableCsv(
       sub?.roomType === 'lab' ? 'Lab' : 'Lecture',
       facultyMap.get(slot.facultyId) ?? slot.facultyId,
       roomMap.get(slot.roomId) ?? slot.roomId,
+      status,
     ]
       .map(escapeCsv)
       .join(',');

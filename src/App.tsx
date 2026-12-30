@@ -8,15 +8,22 @@ import { TimetableView } from './components/TimetableView';
 import { UtilizationHeatmap } from './components/UtilizationHeatmap';
 import { DEFAULT_DATASET } from './data/defaultDataset';
 import {
+  applyFacultySubstitutions,
   detectClashes,
   generateTimetable,
   injectDemoClashes,
   runScaleBenchmarks,
 } from './engine/scheduler';
-import { ActiveTab, DatasetState, SolverResult } from './types/timetable';
+import {
+  ActiveTab,
+  DatasetState,
+  FacultyAbsence,
+  SolverResult,
+} from './types/timetable';
 import { downloadTimetableCsv } from './utils/exportCsv';
 
 const STORAGE_KEY = 'rce_timetable_analytics_dataset_v1';
+const ABSENCES_STORAGE_KEY = 'rce_timetable_analytics_absences_v1';
 
 const TAB_TITLES: Record<ActiveTab, string> = {
   overview: 'Overview Charts',
@@ -48,15 +55,33 @@ function loadInitialDataset(): DatasetState {
   }
 }
 
+function loadInitialAbsences(): FacultyAbsence[] {
+  try {
+    const raw = localStorage.getItem(ABSENCES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as FacultyAbsence[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [dataset, setDataset] = useState<DatasetState>(loadInitialDataset);
+  const [absences, setAbsences] = useState<FacultyAbsence[]>(loadInitialAbsences);
   const [seedOffset, setSeedOffset] = useState(0);
   const [benchmarkNonce, setBenchmarkNonce] = useState(0);
 
-  const [solverResult, setSolverResult] = useState<SolverResult>(() =>
+  const [baseSolverResult, setBaseSolverResult] = useState<SolverResult>(() =>
     generateTimetable(loadInitialDataset(), { seedOffset: 0 })
+  );
+
+  // Derive the active schedule with automatic absence substitutions applied
+  const solverResult = useMemo(
+    () => applyFacultySubstitutions(baseSolverResult, dataset, absences),
+    [baseSolverResult, dataset, absences]
   );
 
   // Persist custom edits locally
@@ -68,6 +93,14 @@ export default function App() {
     }
   }, [dataset]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(ABSENCES_STORAGE_KEY, JSON.stringify(absences));
+    } catch {
+      // Ignore storage quota issues
+    }
+  }, [absences]);
+
   const benchmarks = useMemo(
     () => runScaleBenchmarks(dataset),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -76,16 +109,21 @@ export default function App() {
 
   const handleChangeDataset = useCallback((next: DatasetState) => {
     setDataset(next);
-    setSolverResult(generateTimetable(next, { seedOffset: 0 }));
+    setBaseSolverResult(generateTimetable(next, { seedOffset: 0 }));
     setSeedOffset(0);
+    setAbsences((prev) =>
+      prev.filter((a) => next.faculty.some((f) => f.id === a.facultyId))
+    );
   }, []);
 
   const handleResetDataset = useCallback(() => {
     setDataset(DEFAULT_DATASET);
-    setSolverResult(generateTimetable(DEFAULT_DATASET, { seedOffset: 0 }));
+    setBaseSolverResult(generateTimetable(DEFAULT_DATASET, { seedOffset: 0 }));
     setSeedOffset(0);
+    setAbsences([]);
     try {
       localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem(ABSENCES_STORAGE_KEY);
     } catch {
       // Ignore
     }
@@ -94,19 +132,45 @@ export default function App() {
   const handleRegenerate = useCallback(() => {
     const nextSeed = seedOffset + 1;
     setSeedOffset(nextSeed);
-    setSolverResult(generateTimetable(dataset, { seedOffset: nextSeed }));
+    setBaseSolverResult(generateTimetable(dataset, { seedOffset: nextSeed }));
   }, [dataset, seedOffset]);
 
   const handleInjectClashes = useCallback(() => {
-    setSolverResult((prev) => injectDemoClashes(prev, dataset));
+    setBaseSolverResult((prev) => injectDemoClashes(prev, dataset));
   }, [dataset]);
+
+  const handleAddAbsence = useCallback((facultyId: string, day: string) => {
+    setAbsences((prev) => {
+      // Avoid duplicates; if marking ALL days, replace single-day entries for that faculty
+      if (day === 'ALL') {
+        const withoutFac = prev.filter((a) => a.facultyId !== facultyId);
+        return [...withoutFac, { id: `abs-${facultyId}-ALL`, facultyId, day: 'ALL' }];
+      }
+      if (
+        prev.some(
+          (a) => a.facultyId === facultyId && (a.day === 'ALL' || a.day === day)
+        )
+      ) {
+        return prev;
+      }
+      return [...prev, { id: `abs-${facultyId}-${day}`, facultyId, day }];
+    });
+  }, []);
+
+  const handleRemoveAbsence = useCallback((absenceId: string) => {
+    setAbsences((prev) => prev.filter((a) => a.id !== absenceId));
+  }, []);
+
+  const handleClearAbsences = useCallback(() => {
+    setAbsences([]);
+  }, []);
 
   const handleUpdateSlot = useCallback(
     (
       slotId: string,
       updates: { dayIndex: number; period: number; roomId: string }
     ) => {
-      setSolverResult((prev) => {
+      setBaseSolverResult((prev) => {
         const nextAssignments = prev.assignments.map((slot) => {
           if (slot.id !== slotId) return slot;
           return {
@@ -138,6 +202,9 @@ export default function App() {
     (acc, u) => acc + (u.requiredPeriods - u.placedPeriods),
     0
   );
+  const uncoveredCount = solverResult.substitutions.filter(
+    (s) => s.strategy === 'uncovered'
+  ).length;
 
   return (
     <div className="flex min-h-screen bg-slate-50 text-slate-900">
@@ -145,7 +212,7 @@ export default function App() {
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         clashCount={solverResult.clashes.length}
-        unplacedCount={unplacedCount}
+        unplacedCount={unplacedCount + uncoveredCount}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
       />
@@ -210,6 +277,10 @@ export default function App() {
             <TimetableView
               dataset={dataset}
               result={solverResult}
+              absences={absences}
+              onAddAbsence={handleAddAbsence}
+              onRemoveAbsence={handleRemoveAbsence}
+              onClearAbsences={handleClearAbsences}
               onRegenerate={handleRegenerate}
               onInjectClashes={handleInjectClashes}
               onUpdateSlot={handleUpdateSlot}

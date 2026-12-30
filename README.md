@@ -31,9 +31,10 @@ Preparing academic timetables manually on paper or spreadsheets is slow and pron
 
 2. **Interactive Timetable Matrix**
    - Switch between **Class-wise** (section), **Faculty-wise**, and **Room-wise** weekly schedules.
+   - **Faculty Absence & Auto-Substitution:** Mark any faculty member absent for a single day or the entire week to automatically replace their periods with another available subject for that section (or a free department cover) while preventing clashes and balancing workloads.
    - Click any scheduled cell to manually move it to a different day, period, or room and immediately re-run clash validation.
    - Built-in **Inject Clash Test** / **Auto-Resolve Clashes** action to verify clash detection behavior.
-   - Dedicated validation panels highlighting active clashes and any partially unplaced subjects with reasons.
+   - Dedicated validation panels highlighting active clashes, automatic substitutions, and any partially unplaced subjects with reasons.
    - Print-ready timetable layout.
 
 3. **Occupancy Heatmap**

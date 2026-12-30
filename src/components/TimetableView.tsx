@@ -4,10 +4,13 @@ import {
   CheckCircle2,
   Printer,
   RefreshCw,
+  RotateCcw,
+  UserX,
   X,
 } from 'lucide-react';
 import {
   DatasetState,
+  FacultyAbsence,
   ScheduledSlot,
   SolverResult,
 } from '../types/timetable';
@@ -15,6 +18,10 @@ import {
 interface TimetableViewProps {
   dataset: DatasetState;
   result: SolverResult;
+  absences: FacultyAbsence[];
+  onAddAbsence: (facultyId: string, day: string) => void;
+  onRemoveAbsence: (absenceId: string) => void;
+  onClearAbsences: () => void;
   onRegenerate: () => void;
   onInjectClashes: () => void;
   onUpdateSlot: (
@@ -28,6 +35,10 @@ type ViewMode = 'section' | 'faculty' | 'room';
 export function TimetableView({
   dataset,
   result,
+  absences,
+  onAddAbsence,
+  onRemoveAbsence,
+  onClearAbsences,
   onRegenerate,
   onInjectClashes,
   onUpdateSlot,
@@ -36,6 +47,10 @@ export function TimetableView({
   const [selectedEntityId, setSelectedEntityId] = useState<string>(
     dataset.sections[0]?.id ?? ''
   );
+  const [absentFacultyId, setAbsentFacultyId] = useState<string>(
+    dataset.faculty[0]?.id ?? ''
+  );
+  const [absentDay, setAbsentDay] = useState<string>('ALL');
   const [editingSlot, setEditingSlot] = useState<ScheduledSlot | null>(null);
   const [editDayIdx, setEditDayIdx] = useState(0);
   const [editPeriod, setEditPeriod] = useState(0);
@@ -119,6 +134,26 @@ export function TimetableView({
     });
     setEditingSlot(null);
   };
+
+  const effectiveAbsentFacultyId = useMemo(() => {
+    if (dataset.faculty.some((f) => f.id === absentFacultyId)) {
+      return absentFacultyId;
+    }
+    return dataset.faculty[0]?.id ?? '';
+  }, [dataset.faculty, absentFacultyId]);
+
+  const handleMarkAbsent = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!effectiveAbsentFacultyId) return;
+    onAddAbsence(effectiveAbsentFacultyId, absentDay);
+  };
+
+  const substitutedCount = result.substitutions.filter(
+    (s) => s.strategy !== 'uncovered'
+  ).length;
+  const uncoveredCount = result.substitutions.filter(
+    (s) => s.strategy === 'uncovered'
+  ).length;
 
   const periods = Array.from({ length: dataset.config.periodsPerDay }, (_, i) => i);
 
@@ -239,6 +274,118 @@ export function TimetableView({
         </div>
       </div>
 
+      {/* Faculty Absence & Auto-Substitution Panel */}
+      <section className="rounded-xl border border-slate-200 bg-white p-5 no-print">
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+          <div className="max-w-xl">
+            <div className="flex items-center gap-2">
+              <UserX className="h-4 w-4 text-amber-700" />
+              <h3 className="font-display text-base font-semibold text-slate-900">
+                Faculty Absence & Automatic Subject Replacement
+              </h3>
+            </div>
+            <p className="mt-1 text-xs leading-relaxed text-slate-600">
+              Mark any faculty member absent for a single day or the entire week. The scheduler automatically replaces their periods with another free subject for that section while preventing double-booking clashes and balancing workloads.
+            </p>
+          </div>
+
+          <form
+            onSubmit={handleMarkAbsent}
+            className="flex flex-wrap items-center gap-2 shrink-0"
+          >
+            <select
+              value={effectiveAbsentFacultyId}
+              onChange={(e) => setAbsentFacultyId(e.target.value)}
+              aria-label="Select faculty member to mark absent"
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-900 focus:border-blue-600"
+            >
+              {dataset.faculty.map((f) => (
+                <option key={f.id} value={f.id}>
+                  {f.name}
+                </option>
+              ))}
+            </select>
+            <select
+              value={absentDay}
+              onChange={(e) => setAbsentDay(e.target.value)}
+              aria-label="Select absent day"
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-900 focus:border-blue-600"
+            >
+              <option value="ALL">All Days</option>
+              {dataset.config.workingDays.map((day) => (
+                <option key={day} value={day}>
+                  {day}
+                </option>
+              ))}
+            </select>
+            <button
+              type="submit"
+              className="rounded-lg bg-amber-600 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-amber-700 whitespace-nowrap shrink-0"
+            >
+              Mark Absent
+            </button>
+          </form>
+        </div>
+
+        {absences.length > 0 && (
+          <div className="mt-4 border-t border-slate-100 pt-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-medium text-slate-700">
+                Active Absences ({absences.length}) ·{' '}
+                <span className="font-mono text-amber-800 tabular-nums">
+                  {substitutedCount} replaced
+                </span>
+                {uncoveredCount > 0 && (
+                  <>
+                    {' '}
+                    ·{' '}
+                    <span className="font-mono text-red-700 tabular-nums">
+                      {uncoveredCount} uncovered
+                    </span>
+                  </>
+                )}
+              </p>
+              <button
+                type="button"
+                onClick={onClearAbsences}
+                className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-900"
+              >
+                <RotateCcw className="h-3 w-3" />
+                Restore Original Schedule
+              </button>
+            </div>
+
+            <div className="mt-2.5 flex flex-wrap gap-2">
+              {absences.map((a) => {
+                const fac = facultyMap.get(a.facultyId);
+                return (
+                  <div
+                    key={a.id}
+                    className="inline-flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-1.5 text-xs text-slate-800"
+                  >
+                    <span className="font-medium">{fac?.name ?? a.facultyId}</span>
+                    <span aria-hidden="true" className="text-amber-400">
+                      ·
+                    </span>
+                    <span className="font-mono text-[11px] text-amber-900">
+                      {a.day === 'ALL' ? 'All Days' : a.day}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onRemoveAbsence(a.id)}
+                      className="rounded p-0.5 text-amber-800 hover:bg-amber-200/60 hover:text-slate-900"
+                      aria-label={`Restore ${fac?.name ?? 'faculty'}`}
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </section>
+
       {/* Filter toolbar */}
       <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between no-print">
         <div className="inline-flex items-center gap-1 rounded-lg bg-slate-100 p-1">
@@ -274,14 +421,48 @@ export function TimetableView({
             onChange={(e) => setSelectedEntityId(e.target.value)}
             className="min-w-[180px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-900 focus:border-blue-600"
           >
-            {entityOptions.map((opt) => (
-              <option key={opt.id} value={opt.id}>
-                {opt.label}
-              </option>
-            ))}
+            {entityOptions.map((opt) => {
+              const isAbsentFac =
+                viewMode === 'faculty' &&
+                absences.some((a) => a.facultyId === opt.id);
+              return (
+                <option key={opt.id} value={opt.id}>
+                  {opt.label}
+                  {isAbsentFac ? ' (Absent)' : ''}
+                </option>
+              );
+            })}
           </select>
         </div>
       </div>
+
+      {/* Helpful notice when viewing an absent faculty member in Faculty-wise mode */}
+      {viewMode === 'faculty' &&
+        result.substitutions.some((s) => s.absentFacultyId === effectiveEntityId) && (
+          <div className="flex flex-col gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs text-slate-800 sm:flex-row sm:items-center sm:justify-between">
+            <p>
+              <span className="font-semibold text-amber-950">
+                {facultyMap.get(effectiveEntityId)?.name}
+              </span>{' '}
+              has{' '}
+              <span className="font-mono font-semibold tabular-nums">
+                {
+                  result.substitutions.filter(
+                    (s) => s.absentFacultyId === effectiveEntityId
+                  ).length
+                }
+              </span>{' '}
+              period(s) automatically replaced while absent. See the Substitution Log below or switch to Class-wise view to inspect the replacement subjects.
+            </p>
+            <button
+              type="button"
+              onClick={() => handleModeChange('section')}
+              className="font-medium text-amber-900 hover:text-slate-900 whitespace-nowrap shrink-0 text-left sm:text-right"
+            >
+              Switch to Class-wise
+            </button>
+          </div>
+        )}
 
       {/* Timetable grid */}
       <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
@@ -343,6 +524,24 @@ export function TimetableView({
                               const sec = sectionMap.get(slot.sectionId);
                               const isLab = sub?.roomType === 'lab';
                               const isClashing = clashingSlotIds.has(slot.id);
+                              const isSub = Boolean(slot.isSubstituted);
+                              const isUncovered = Boolean(slot.isUncovered);
+                              const origSub = slot.originalSubjectId
+                                ? subjectMap.get(slot.originalSubjectId)
+                                : undefined;
+                              const origFac = slot.originalFacultyId
+                                ? facultyMap.get(slot.originalFacultyId)
+                                : undefined;
+
+                              const statusLabel = isClashing
+                                ? 'Clash'
+                                : isUncovered
+                                ? 'Uncovered'
+                                : isSub
+                                ? 'Replaced'
+                                : isLab
+                                ? 'Lab'
+                                : 'Lec';
 
                               return (
                                 <button
@@ -350,8 +549,10 @@ export function TimetableView({
                                   type="button"
                                   onClick={() => openEditor(slot)}
                                   className={`w-full rounded-md border p-2 text-left transition-colors ${
-                                    isClashing
+                                    isClashing || isUncovered
                                       ? 'border-red-300 bg-red-100/70 text-red-950 hover:bg-red-100'
+                                      : isSub
+                                      ? 'border-amber-300 bg-amber-50/80 text-slate-900 hover:bg-amber-50'
                                       : isLab
                                       ? 'border-teal-200 bg-teal-50/70 text-slate-900 hover:bg-teal-50'
                                       : 'border-slate-200 bg-slate-50 text-slate-900 hover:border-blue-300 hover:bg-blue-50/60'
@@ -361,12 +562,22 @@ export function TimetableView({
                                     <span className="font-mono text-[11px] font-semibold tabular-nums">
                                       {sub?.code ?? slot.subjectId}
                                     </span>
-                                    <span className="text-[10px] font-medium text-slate-500">
-                                      {isClashing ? 'Clash' : isLab ? 'Lab' : 'Lec'}
+                                    <span
+                                      className={`text-[10px] font-medium ${
+                                        isClashing || isUncovered
+                                          ? 'text-red-700'
+                                          : isSub
+                                          ? 'text-amber-800'
+                                          : 'text-slate-500'
+                                      }`}
+                                    >
+                                      {statusLabel}
                                     </span>
                                   </div>
                                   <p className="mt-0.5 truncate text-xs font-medium text-slate-900">
-                                    {sub?.name ?? 'Unknown'}
+                                    {isUncovered
+                                      ? `Absent: ${origFac?.shortName ?? 'Faculty'}`
+                                      : sub?.name ?? 'Unknown'}
                                   </p>
                                   <p className="mt-1 truncate text-[11px] text-slate-600">
                                     {viewMode === 'section'
@@ -375,6 +586,11 @@ export function TimetableView({
                                       ? `${sec?.name ?? ''} · ${rm?.name ?? ''}`
                                       : `${sec?.name ?? ''} · ${fac?.shortName ?? ''}`}
                                   </p>
+                                  {isSub && origSub && (
+                                    <p className="mt-0.5 truncate font-mono text-[10px] text-amber-900/90">
+                                      was {origSub.code} ({origFac?.shortName ?? 'absent'})
+                                    </p>
+                                  )}
                                 </button>
                               );
                             })}
@@ -401,14 +617,90 @@ export function TimetableView({
           Laboratory period
         </span>
         <span className="flex items-center gap-2">
+          <span className="h-3 w-3 rounded-xs border border-amber-300 bg-amber-50" />
+          Auto-replaced subject
+        </span>
+        <span className="flex items-center gap-2">
           <span className="h-3 w-3 rounded-xs border border-red-300 bg-red-100" />
-          Constraint clash detected
+          Clash / uncovered slot
         </span>
         <span className="ml-auto inline-flex items-center gap-1.5 font-mono text-[11px] text-slate-500">
           <RefreshCw className="h-3 w-3" />
           Generated {result.timestamp}
         </span>
       </div>
+
+      {/* Automatic Substitution Log Table */}
+      {result.substitutions.length > 0 && (
+        <section className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+          <div className="border-b border-slate-200 px-5 py-4">
+            <h3 className="font-display text-base font-semibold text-slate-900">
+              Automatic Substitution Log
+            </h3>
+            <p className="mt-0.5 text-xs text-slate-500">
+              Every affected class reassigned automatically to keep sections active with zero faculty clashes
+            </p>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[760px] text-left text-xs">
+              <thead className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
+                <tr>
+                  <th className="px-4 py-3">Slot</th>
+                  <th className="px-4 py-3">Section · Room</th>
+                  <th className="px-4 py-3">Original Class (Absent)</th>
+                  <th className="px-4 py-3">Replaced With</th>
+                  <th className="px-4 py-3">Rule Used</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {result.substitutions.map((sub) => (
+                  <tr key={sub.slotId} className="hover:bg-slate-50">
+                    <td className="px-4 py-2.5 font-mono text-slate-800 tabular-nums whitespace-nowrap">
+                      {sub.day} · P{sub.period + 1}
+                    </td>
+                    <td className="px-4 py-2.5 text-slate-700 whitespace-nowrap">
+                      <span className="font-medium text-slate-900">{sub.sectionName}</span> · {sub.roomName}
+                    </td>
+                    <td className="px-4 py-2.5 text-slate-700">
+                      <span className="font-mono text-[11px] font-medium text-slate-900">
+                        {sub.originalSubjectCode}
+                      </span>{' '}
+                      {sub.originalSubjectName}
+                      <span className="block text-[11px] text-slate-500">
+                        {sub.absentFacultyName}
+                      </span>
+                    </td>
+                    <td className="px-4 py-2.5">
+                      {sub.strategy === 'uncovered' ? (
+                        <span className="font-medium text-red-700">
+                          No free faculty available
+                        </span>
+                      ) : (
+                        <>
+                          <span className="font-mono text-[11px] font-semibold text-amber-900">
+                            {sub.replacementSubjectCode}
+                          </span>{' '}
+                          <span className="text-slate-900">{sub.replacementSubjectName}</span>
+                          <span className="block text-[11px] text-slate-600">
+                            {sub.replacementFacultyName}
+                          </span>
+                        </>
+                      )}
+                    </td>
+                    <td className="px-4 py-2.5 text-slate-600 whitespace-nowrap">
+                      {sub.strategy === 'same-section'
+                        ? 'Same-section subject'
+                        : sub.strategy === 'dept-cover'
+                        ? 'Department cover'
+                        : 'Uncovered'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
 
       {/* Slot edit drawer/modal */}
       {editingSlot && (

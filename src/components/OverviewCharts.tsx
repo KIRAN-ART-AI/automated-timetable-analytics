@@ -292,6 +292,13 @@ export function OverviewCharts({
           <button
             type="button"
             onClick={() => onNavigate('timetable')}
+            className="rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-medium text-amber-900 transition-colors hover:bg-amber-100 whitespace-nowrap shrink-0"
+          >
+            Mark Faculty Absent
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('timetable')}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
           >
             Inspect Grid
@@ -299,6 +306,40 @@ export function OverviewCharts({
           </button>
         </div>
       </div>
+
+      {/* Active auto-substitutions notice (shown only when faculty are marked absent) */}
+      {result.substitutions.length > 0 && (
+        <div className="flex flex-col gap-3 rounded-xl border border-amber-200 bg-amber-50/70 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="text-xs text-slate-800">
+            <span className="font-semibold text-amber-950">
+              Automatic substitution active
+            </span>{' '}
+            ·{' '}
+            <span className="font-mono font-medium tabular-nums">
+              {result.substitutions.filter((s) => s.strategy !== 'uncovered').length}
+            </span>{' '}
+            class(es) replaced with available subjects
+            {result.substitutions.some((s) => s.strategy === 'uncovered') && (
+              <>
+                {' '}
+                ·{' '}
+                <span className="font-mono font-medium text-red-700 tabular-nums">
+                  {result.substitutions.filter((s) => s.strategy === 'uncovered').length} uncovered
+                </span>
+              </>
+            )}
+            . Charts below reflect the updated faculty workload.
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('timetable')}
+            className="inline-flex items-center gap-1 text-xs font-medium text-amber-900 hover:text-slate-900 whitespace-nowrap shrink-0"
+          >
+            View Substitution Log
+            <ArrowRight className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Primary KPI row — Observation metrics from Slide 17 */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">

@@ -56,6 +56,39 @@ export interface ScheduledSlot {
   facultyId: string;
   roomId: string;
   isManualOverride?: boolean;
+  isSubstituted?: boolean;
+  isUncovered?: boolean;
+  originalSubjectId?: string;
+  originalFacultyId?: string;
+  substituteNote?: string;
+}
+
+export interface FacultyAbsence {
+  id: string;
+  facultyId: string;
+  day: string; // 'ALL' or working day name e.g. 'Mon'
+}
+
+export interface SubstitutionRecord {
+  slotId: string;
+  day: string;
+  dayIndex: number;
+  period: number;
+  sectionId: string;
+  sectionName: string;
+  roomId: string;
+  roomName: string;
+  originalSubjectId: string;
+  originalSubjectCode: string;
+  originalSubjectName: string;
+  absentFacultyId: string;
+  absentFacultyName: string;
+  replacementSubjectId: string | null;
+  replacementSubjectCode: string;
+  replacementSubjectName: string;
+  replacementFacultyId: string | null;
+  replacementFacultyName: string;
+  strategy: 'same-section' | 'dept-cover' | 'uncovered';
 }
 
 export type ClashType = 'faculty' | 'room' | 'section';
@@ -96,6 +129,7 @@ export interface SolverResult {
   assignments: ScheduledSlot[];
   clashes: ClashIssue[];
   unplaced: UnplacedClass[];
+  substitutions: SubstitutionRecord[];
   totalRequiredPeriods: number;
   totalPlacedPeriods: number;
   completenessPct: number;

@@ -3,11 +3,13 @@ import {
   ClashIssue,
   DatasetState,
   EaseOfUpdateMetric,
+  FacultyAbsence,
   ScheduledSlot,
   Section,
   SolverResult,
   SolverTracePoint,
   Subject,
+  SubstitutionRecord,
   UnplacedClass,
 } from '../types/timetable';
 
@@ -426,6 +428,7 @@ export function generateTimetable(
     assignments,
     clashes,
     unplaced,
+    substitutions: [],
     totalRequiredPeriods,
     totalPlacedPeriods: assignments.length,
     completenessPct,
@@ -435,6 +438,285 @@ export function generateTimetable(
     trace: finalTrace,
     timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
     mode: 'backtracking',
+  };
+}
+
+/**
+ * Automatically replaces classes taught by absent faculty members with another
+ * available subject/faculty for the same section (or a free department cover),
+ * strictly enforcing zero faculty double-booking clashes and balanced workloads.
+ */
+export function applyFacultySubstitutions(
+  baseResult: SolverResult,
+  dataset: DatasetState,
+  absences: FacultyAbsence[]
+): SolverResult {
+  if (absences.length === 0) {
+    return {
+      ...baseResult,
+      substitutions: [],
+    };
+  }
+
+  const facultyMap = new Map(dataset.faculty.map((f) => [f.id, f]));
+  const subjectMap = new Map(dataset.subjects.map((s) => [s.id, s]));
+  const sectionMap = new Map(dataset.sections.map((s) => [s.id, s]));
+  const roomMap = new Map(dataset.rooms.map((r) => [r.id, r]));
+
+  const isFacultyAbsentOnDay = (facultyId: string, day: string): boolean => {
+    return absences.some(
+      (a) => a.facultyId === facultyId && (a.day === 'ALL' || a.day === day)
+    );
+  };
+
+  // Clone base slots cleanly so restoring absences recovers the original schedule
+  const workingAssignments: ScheduledSlot[] = baseResult.assignments.map((s) => ({
+    ...s,
+    isSubstituted: false,
+    isUncovered: false,
+    originalSubjectId: undefined,
+    originalFacultyId: undefined,
+    substituteNote: undefined,
+  }));
+
+  // First build occupancy & load maps from NON-absent slots
+  const busyByFacultySlot = new Set<string>();
+  const weeklyLoadByFaculty = new Map<string, number>();
+  const dailyLoadByFaculty = new Map<string, number>();
+  const dailyCountBySectionSubject = new Map<string, number>();
+
+  for (const slot of workingAssignments) {
+    if (isFacultyAbsentOnDay(slot.facultyId, slot.day)) continue;
+    busyByFacultySlot.add(`${slot.facultyId}|${slot.dayIndex}|${slot.period}`);
+    weeklyLoadByFaculty.set(
+      slot.facultyId,
+      (weeklyLoadByFaculty.get(slot.facultyId) ?? 0) + 1
+    );
+    const fdKey = `${slot.facultyId}|${slot.dayIndex}`;
+    dailyLoadByFaculty.set(fdKey, (dailyLoadByFaculty.get(fdKey) ?? 0) + 1);
+    const ssKey = `${slot.sectionId}|${slot.subjectId}|${slot.dayIndex}`;
+    dailyCountBySectionSubject.set(
+      ssKey,
+      (dailyCountBySectionSubject.get(ssKey) ?? 0) + 1
+    );
+  }
+
+  // Sort affected slot indices chronologically for deterministic fair balancing
+  const affectedIndices = workingAssignments
+    .map((slot, idx) => ({ slot, idx }))
+    .filter(({ slot }) => isFacultyAbsentOnDay(slot.facultyId, slot.day))
+    .sort((a, b) => {
+      if (a.slot.dayIndex !== b.slot.dayIndex) return a.slot.dayIndex - b.slot.dayIndex;
+      if (a.slot.period !== b.slot.period) return a.slot.period - b.slot.period;
+      return a.slot.sectionId.localeCompare(b.slot.sectionId);
+    });
+
+  const substitutions: SubstitutionRecord[] = [];
+
+  for (const { slot, idx } of affectedIndices) {
+    const origSub = subjectMap.get(slot.subjectId);
+    const origFac = facultyMap.get(slot.facultyId);
+    const section = sectionMap.get(slot.sectionId);
+    const room = roomMap.get(slot.roomId);
+
+    const targetRoomType = origSub?.roomType ?? room?.type ?? 'lecture';
+
+    // Priority 1: Another subject belonging to the SAME section whose faculty is free & present
+    const sameSectionCandidates = dataset.subjects
+      .filter((sub) => {
+        if (sub.sectionId !== slot.sectionId) return false;
+        if (sub.id === slot.subjectId) return false;
+        if (sub.facultyId === slot.facultyId) return false;
+        if (!facultyMap.has(sub.facultyId)) return false;
+        if (isFacultyAbsentOnDay(sub.facultyId, slot.day)) return false;
+        if (busyByFacultySlot.has(`${sub.facultyId}|${slot.dayIndex}|${slot.period}`)) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        // 1. Prefer matching room type (lecture -> lecture, lab -> lab)
+        const aMatch = a.roomType === targetRoomType ? 0 : 1;
+        const bMatch = b.roomType === targetRoomType ? 0 : 1;
+        if (aMatch !== bMatch) return aMatch - bMatch;
+
+        // 2. Prefer a subject not already taught too many times today in this section
+        const aDaySub =
+          dailyCountBySectionSubject.get(`${slot.sectionId}|${a.id}|${slot.dayIndex}`) ?? 0;
+        const bDaySub =
+          dailyCountBySectionSubject.get(`${slot.sectionId}|${b.id}|${slot.dayIndex}`) ?? 0;
+        if (aDaySub !== bDaySub) return aDaySub - bDaySub;
+
+        // 3. Prefer faculty with fewer periods on this day
+        const aDayFac = dailyLoadByFaculty.get(`${a.facultyId}|${slot.dayIndex}`) ?? 0;
+        const bDayFac = dailyLoadByFaculty.get(`${b.facultyId}|${slot.dayIndex}`) ?? 0;
+        if (aDayFac !== bDayFac) return aDayFac - bDayFac;
+
+        // 4. Prefer faculty with lower total weekly load
+        return (
+          (weeklyLoadByFaculty.get(a.facultyId) ?? 0) -
+          (weeklyLoadByFaculty.get(b.facultyId) ?? 0)
+        );
+      });
+
+    if (sameSectionCandidates.length > 0) {
+      const chosen = sameSectionCandidates[0];
+      const replacementFac = facultyMap.get(chosen.facultyId);
+
+      // Update live occupancy & load balancing trackers
+      busyByFacultySlot.add(`${chosen.facultyId}|${slot.dayIndex}|${slot.period}`);
+      weeklyLoadByFaculty.set(
+        chosen.facultyId,
+        (weeklyLoadByFaculty.get(chosen.facultyId) ?? 0) + 1
+      );
+      const fdKey = `${chosen.facultyId}|${slot.dayIndex}`;
+      dailyLoadByFaculty.set(fdKey, (dailyLoadByFaculty.get(fdKey) ?? 0) + 1);
+      const ssKey = `${slot.sectionId}|${chosen.id}|${slot.dayIndex}`;
+      dailyCountBySectionSubject.set(
+        ssKey,
+        (dailyCountBySectionSubject.get(ssKey) ?? 0) + 1
+      );
+
+      workingAssignments[idx] = {
+        ...slot,
+        subjectId: chosen.id,
+        facultyId: chosen.facultyId,
+        isSubstituted: true,
+        isUncovered: false,
+        originalSubjectId: slot.subjectId,
+        originalFacultyId: slot.facultyId,
+        substituteNote: `Replaces ${origSub?.code ?? slot.subjectId} (${origFac?.shortName ?? 'Absent'})`,
+      };
+
+      substitutions.push({
+        slotId: slot.id,
+        day: slot.day,
+        dayIndex: slot.dayIndex,
+        period: slot.period,
+        sectionId: slot.sectionId,
+        sectionName: section?.name ?? slot.sectionId,
+        roomId: slot.roomId,
+        roomName: room?.name ?? slot.roomId,
+        originalSubjectId: slot.subjectId,
+        originalSubjectCode: origSub?.code ?? slot.subjectId,
+        originalSubjectName: origSub?.name ?? 'Unknown',
+        absentFacultyId: slot.facultyId,
+        absentFacultyName: origFac?.name ?? slot.facultyId,
+        replacementSubjectId: chosen.id,
+        replacementSubjectCode: chosen.code,
+        replacementSubjectName: chosen.name,
+        replacementFacultyId: chosen.facultyId,
+        replacementFacultyName: replacementFac?.name ?? chosen.facultyId,
+        strategy: 'same-section',
+      });
+      continue;
+    }
+
+    // Priority 2: Any other free, present department faculty member
+    const freeFaculty = dataset.faculty
+      .filter((f) => {
+        if (f.id === slot.facultyId) return false;
+        if (isFacultyAbsentOnDay(f.id, slot.day)) return false;
+        if (busyByFacultySlot.has(`${f.id}|${slot.dayIndex}|${slot.period}`)) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        const aDay = dailyLoadByFaculty.get(`${a.id}|${slot.dayIndex}`) ?? 0;
+        const bDay = dailyLoadByFaculty.get(`${b.id}|${slot.dayIndex}`) ?? 0;
+        if (aDay !== bDay) return aDay - bDay;
+        return (weeklyLoadByFaculty.get(a.id) ?? 0) - (weeklyLoadByFaculty.get(b.id) ?? 0);
+      });
+
+    if (freeFaculty.length > 0) {
+      const coverFac = freeFaculty[0];
+      const coverSub = dataset.subjects.find(
+        (s) => s.facultyId === coverFac.id && s.roomType === targetRoomType
+      ) ?? dataset.subjects.find((s) => s.facultyId === coverFac.id);
+
+      busyByFacultySlot.add(`${coverFac.id}|${slot.dayIndex}|${slot.period}`);
+      weeklyLoadByFaculty.set(
+        coverFac.id,
+        (weeklyLoadByFaculty.get(coverFac.id) ?? 0) + 1
+      );
+      const fdKey = `${coverFac.id}|${slot.dayIndex}`;
+      dailyLoadByFaculty.set(fdKey, (dailyLoadByFaculty.get(fdKey) ?? 0) + 1);
+
+      workingAssignments[idx] = {
+        ...slot,
+        subjectId: coverSub?.id ?? slot.subjectId,
+        facultyId: coverFac.id,
+        isSubstituted: true,
+        isUncovered: false,
+        originalSubjectId: slot.subjectId,
+        originalFacultyId: slot.facultyId,
+        substituteNote: `Dept cover for ${origSub?.code ?? slot.subjectId} (${origFac?.shortName ?? 'Absent'})`,
+      };
+
+      substitutions.push({
+        slotId: slot.id,
+        day: slot.day,
+        dayIndex: slot.dayIndex,
+        period: slot.period,
+        sectionId: slot.sectionId,
+        sectionName: section?.name ?? slot.sectionId,
+        roomId: slot.roomId,
+        roomName: room?.name ?? slot.roomId,
+        originalSubjectId: slot.subjectId,
+        originalSubjectCode: origSub?.code ?? slot.subjectId,
+        originalSubjectName: origSub?.name ?? 'Unknown',
+        absentFacultyId: slot.facultyId,
+        absentFacultyName: origFac?.name ?? slot.facultyId,
+        replacementSubjectId: coverSub?.id ?? null,
+        replacementSubjectCode: coverSub?.code ?? 'COVER',
+        replacementSubjectName: coverSub?.name ?? 'Substitute Period',
+        replacementFacultyId: coverFac.id,
+        replacementFacultyName: coverFac.name,
+        strategy: 'dept-cover',
+      });
+      continue;
+    }
+
+    // Priority 3: Nobody free — flag explicitly instead of hiding
+    workingAssignments[idx] = {
+      ...slot,
+      isSubstituted: false,
+      isUncovered: true,
+      originalSubjectId: slot.subjectId,
+      originalFacultyId: slot.facultyId,
+      substituteNote: `No free faculty available to replace ${origFac?.shortName ?? 'absent faculty'}`,
+    };
+
+    substitutions.push({
+      slotId: slot.id,
+      day: slot.day,
+      dayIndex: slot.dayIndex,
+      period: slot.period,
+      sectionId: slot.sectionId,
+      sectionName: section?.name ?? slot.sectionId,
+      roomId: slot.roomId,
+      roomName: room?.name ?? slot.roomId,
+      originalSubjectId: slot.subjectId,
+      originalSubjectCode: origSub?.code ?? slot.subjectId,
+      originalSubjectName: origSub?.name ?? 'Unknown',
+      absentFacultyId: slot.facultyId,
+      absentFacultyName: origFac?.name ?? slot.facultyId,
+      replacementSubjectId: null,
+      replacementSubjectCode: 'UNCOVERED',
+      replacementSubjectName: 'No free faculty available',
+      replacementFacultyId: null,
+      replacementFacultyName: '—',
+      strategy: 'uncovered',
+    });
+  }
+
+  const clashes = detectClashes(workingAssignments, dataset);
+  return {
+    ...baseResult,
+    assignments: workingAssignments,
+    clashes,
+    substitutions,
   };
 }
 
